@@ -15,7 +15,6 @@ let retryCount = 0;
 let playbackToken = 0;
 let isLoadingChannels = false;
 let refreshToken = 0;
-let userInteracted = false;
 
 const video = document.getElementById('videoPlayer');
 const overlay = document.getElementById('loadingOverlay');
@@ -28,6 +27,7 @@ const splashStatusEl = document.getElementById('splashStatus');
 const GIST_RAW_URL = 'https://gist.githubusercontent.com/jefazo1983/31a525e12c0a5d85a8f5850bc5951c35/raw/channels.json';
 const CACHE_STORAGE_KEY = 'jefazobox_channels_cache_v1';
 
+// Pon aquí tu URL de Cloudflare Worker (déjala '' para probar directo sin proxy)
 const PROXY_BASE = 'https://jefazo-proxy.gfflores11.workers.dev';
 const DEFAULT_REFERER = 'https://futbollibrestvhd.org/';
 
@@ -158,7 +158,6 @@ function renderChannels() {
         `;
 
         item.onclick = () => {
-            userInteracted = true;
             playChannel(index);
         };
         listContainer.appendChild(item);
@@ -197,7 +196,7 @@ function showStreamFallback(channel, reasonText) {
     loadText.innerHTML = `
         <div>${reasonText}</div>
         <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px;">
-            <button type="button" onclick="userInteracted = true; playChannel(currentIndex)"
+            <button type="button" onclick="playChannel(currentIndex)"
                 style="padding:6px 12px;background:#0f172a;color:#38bdf8;border:1px solid #38bdf8;border-radius:6px;cursor:pointer;">
                 Reintentar
             </button>
@@ -242,27 +241,16 @@ function playChannel(index) {
 
     const startPlayback = () => {
         if (!video || token !== playbackToken) return;
-        video.volume = 1.0;
-        video.muted = !userInteracted;
-
+        video.muted = true;
         video.play()
             .then(() => {
                 if (token !== playbackToken) return;
                 if (overlay) overlay.style.display = 'none';
-                if (userInteracted) {
-                    video.muted = false;
-                }
+                video.muted = false;
+                video.volume = 1.0;
             })
             .catch(() => {
-                if (token !== playbackToken) return;
-                video.muted = true;
-                video.play()
-                    .then(() => {
-                        if (token === playbackToken && overlay) overlay.style.display = 'none';
-                    })
-                    .catch(() => {
-                        if (token === playbackToken && overlay) overlay.style.display = 'none';
-                    });
+                if (token === playbackToken && overlay) overlay.style.display = 'none';
             });
     };
 
@@ -340,12 +328,11 @@ function playChannel(index) {
 
 ['click', 'keydown'].forEach(evt => {
     document.addEventListener(evt, () => {
-        userInteracted = true;
-        if (video && video.muted && !video.paused) {
+        if (video && video.muted) {
             video.muted = false;
             video.volume = 1.0;
         }
-    });
+    }, { once: true });
 });
 
 let osdTimeout;
@@ -436,10 +423,7 @@ function loadChannelsFromGist(manualRefresh = false) {
 }
 
 if (refreshBtn) {
-    refreshBtn.onclick = () => {
-        userInteracted = true;
-        loadChannelsFromGist(true);
-    };
+    refreshBtn.onclick = () => loadChannelsFromGist(true);
 }
 
 // ==========================================
@@ -447,7 +431,6 @@ if (refreshBtn) {
 // ==========================================
 if (fullscreenBtn) {
     fullscreenBtn.onclick = () => {
-        userInteracted = true;
         toggleFullscreen();
     };
 }
@@ -495,7 +478,6 @@ document.addEventListener('fullscreenchange', () => {
 });
 
 document.addEventListener('keydown', (e) => {
-    userInteracted = true;
     const activeElement = document.activeElement;
     const isInSidebar = activeElement && activeElement.classList.contains('channel-item');
     const isFocusOnRight = activeElement === fullscreenBtn;

@@ -192,6 +192,14 @@ function showStreamFallback(channel, reasonText) {
     if (overlay) overlay.style.display = 'flex';
 }
 
+function warmupManifests(list) {
+    if (!Array.isArray(list) || !list.length) return;
+    list.slice(0, 4).forEach(ch => {
+        if (!ch || !ch.url) return;
+        fetch(ch.url, { mode: 'no-cors', cache: 'no-store' }).catch(() => {});
+    });
+}
+
 function playChannel(index) {
     if (!Array.isArray(channels) || channels.length === 0) return;
     currentIndex = (index + channels.length) % channels.length;
@@ -214,26 +222,26 @@ function playChannel(index) {
 
     showOsd(channel.name);
 
+    destroyCurrentHls();
     if (video) {
         video.pause();
         video.removeAttribute('src');
         video.load();
-        video.muted = false;
-        video.volume = 1.0;
     }
 
-    destroyCurrentHls();
-
-    const tryNativeFallback = () => {
+    const startPlayback = () => {
         if (!video || token !== playbackToken) return;
-        video.src = channel.url;
-        video.play().then(() => {
-            if (token === playbackToken && overlay) overlay.style.display = 'none';
-        }).catch(() => {
-            if (token === playbackToken) {
-                showStreamFallback(channel, `Sin señal o bloqueo CORS/token en ${channel.name}.`);
-            }
-        });
+        video.muted = true;
+        video.play()
+            .then(() => {
+                if (token !== playbackToken) return;
+                if (overlay) overlay.style.display = 'none';
+                video.muted = false;
+                video.volume = 1.0;
+            })
+            .catch(() => {
+                if (token === playbackToken && overlay) overlay.style.display = 'none';
+            });
     };
 
     if (typeof Hls !== 'undefined' && Hls.isSupported()) {
@@ -241,11 +249,11 @@ function playChannel(index) {
             enableWorker: true,
             lowLatencyMode: false,
             manifestLoadingTimeOut: 12000,
-            manifestLoadingMaxRetry: 2,
-            manifestLoadingRetryDelay: 900,
+            manifestLoadingMaxRetry: 3,
+            manifestLoadingRetryDelay: 700,
             fragLoadingTimeOut: 15000,
-            fragLoadingMaxRetry: 2,
-            fragLoadingRetryDelay: 900,
+            fragLoadingMaxRetry: 3,
+            fragLoadingRetryDelay: 700,
             xhrSetup: function (xhr) {
                 xhr.withCredentials = false;
             }
@@ -256,17 +264,7 @@ function playChannel(index) {
         hls.attachMedia(video);
 
         hls.on(Hls.Events.MANIFEST_PARSED, function () {
-            if (token !== playbackToken) return;
-            video.play().then(() => {
-                if (overlay) overlay.style.display = 'none';
-            }).catch(() => {
-                video.muted = true;
-                video.play().then(() => {
-                    if (overlay) overlay.style.display = 'none';
-                }).catch(() => {
-                    if (overlay) overlay.style.display = 'none';
-                });
-            });
+            if (token === playbackToken) startPlayback();
         });
 
         hls.on(Hls.Events.ERROR, function (_event, data) {
@@ -276,10 +274,9 @@ function playChannel(index) {
 
             if (!data.fatal) return;
 
-            // 403 / 401 suelen indicar token caducado o bloqueo de Origin/Referer
             if (code === 403 || code === 401) {
                 destroyCurrentHls();
-                tryNativeFallback();
+                showStreamFallback(channel, `El CDN rechazó el token/origen en ${channel.name} (${code}).`);
                 return;
             }
 
@@ -295,25 +292,38 @@ function playChannel(index) {
                     } else {
                         currentHls.startLoad(-1);
                     }
-                }, 1200 * retryCount);
+                }, 900 * retryCount);
             } else {
                 destroyCurrentHls();
-                tryNativeFallback();
+                if (video && video.canPlayType('application/vnd.apple.mpegurl')) {
+                    video.src = channel.url;
+                    video.addEventListener('loadedmetadata', startPlayback, { once: true });
+                    video.addEventListener('error', () => {
+                        if (token === playbackToken) {
+                            showStreamFallback(channel, `No se pudo reproducir ${channel.name} a la primera.`);
+                        }
+                    }, { once: true });
+                } else {
+                    showStreamFallback(channel, `No se pudo reproducir ${channel.name} a la primera (CORS/red).`);
+                }
             }
         });
     } else if (video && video.canPlayType('application/vnd.apple.mpegurl')) {
-        tryNativeFallback();
+        video.src = channel.url;
+        video.addEventListener('loadedmetadata', startPlayback, { once: true });
     } else {
         showStreamFallback(channel, `Tu navegador no soporta HLS para ${channel.name}.`);
     }
 }
 
-document.addEventListener('click', () => {
-    if (video && video.muted) {
-        video.muted = false;
-        video.volume = 1.0;
-    }
-}, { once: true });
+['click', 'keydown'].forEach(evt => {
+    document.addEventListener(evt, () => {
+        if (video && video.muted) {
+            video.muted = false;
+            video.volume = 1.0;
+        }
+    }, { once: true });
+});
 
 let osdTimeout;
 function showOsd(text) {
@@ -356,6 +366,7 @@ function loadChannelsFromGist(manualRefresh = false) {
             try {
                 localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(validas));
             } catch (_) {}
+            warmupManifests(channels);
             if (splashStatusEl) splashStatusEl.innerText = `${channels.length} canales listos`;
         })
         .catch(error => {

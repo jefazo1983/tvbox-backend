@@ -13,6 +13,8 @@ let lastBackPress = 0;
 let channels = [];
 let retryCount = 0;
 let playbackToken = 0;
+let isLoadingChannels = false;
+let refreshToken = 0;
 
 const video = document.getElementById('videoPlayer');
 const overlay = document.getElementById('loadingOverlay');
@@ -32,7 +34,7 @@ const DEFAULT_REFERER = 'https://futbollibrestvhd.org/';
 function buildStreamUrl(channel) {
     const rawUrl = (channel && channel.url ? channel.url : '').trim();
     if (!rawUrl) return '';
-    if (!PROXY_BASE) return rawUrl;
+    if (!PROXY_BASE || PROXY_BASE.includes('TU-SUBDOMINIO')) return rawUrl;
 
     const base = PROXY_BASE.replace(/\/+$/, '');
     const ref = (channel && channel.embed ? channel.embed : DEFAULT_REFERER).trim();
@@ -207,15 +209,6 @@ function showStreamFallback(channel, reasonText) {
     if (overlay) overlay.style.display = 'flex';
 }
 
-function warmupManifests(list) {
-    if (!Array.isArray(list) || !list.length) return;
-    list.slice(0, 4).forEach(ch => {
-        const target = buildStreamUrl(ch);
-        if (!target) return;
-        fetch(target, { mode: 'no-cors', cache: 'no-store' }).catch(() => {});
-    });
-}
-
 function playChannel(index) {
     if (!Array.isArray(channels) || channels.length === 0) return;
     currentIndex = (index + channels.length) % channels.length;
@@ -266,10 +259,10 @@ function playChannel(index) {
             enableWorker: true,
             lowLatencyMode: false,
             manifestLoadingTimeOut: 12000,
-            manifestLoadingMaxRetry: 3,
+            manifestLoadingMaxRetry: 2,
             manifestLoadingRetryDelay: 700,
             fragLoadingTimeOut: 15000,
-            fragLoadingMaxRetry: 3,
+            fragLoadingMaxRetry: 2,
             fragLoadingRetryDelay: 700,
             xhrSetup: function (xhr) {
                 xhr.withCredentials = false;
@@ -357,6 +350,13 @@ function showOsd(text) {
 // CARGA DINÁMICA DESDE GIST + CACHÉ LOCAL
 // ==========================================
 function loadChannelsFromGist(manualRefresh = false) {
+    if (isLoadingChannels) return Promise.resolve();
+    isLoadingChannels = true;
+    const myRefreshToken = ++refreshToken;
+
+    playbackToken += 1;
+    destroyCurrentHls();
+
     const loadText = document.getElementById('loadingText');
     if (manualRefresh) {
         if (overlay) overlay.style.display = 'flex';
@@ -367,7 +367,7 @@ function loadChannelsFromGist(manualRefresh = false) {
     }
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    const timeoutId = setTimeout(() => controller.abort(), 7000);
     const urlSinCache = `${GIST_RAW_URL}?t=${Date.now()}`;
 
     return fetch(urlSinCache, { signal: controller.signal, cache: 'no-store' })
@@ -377,17 +377,18 @@ function loadChannelsFromGist(manualRefresh = false) {
             return response.json();
         })
         .then(data => {
+            if (myRefreshToken !== refreshToken) return;
             const validas = normalizeChannelsList(data);
             if (validas.length === 0) throw new Error('Lista vacía o sin URLs');
             channels = validas;
             try {
                 localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(validas));
             } catch (_) {}
-            warmupManifests(channels);
             if (splashStatusEl) splashStatusEl.innerText = `${channels.length} canales listos`;
         })
         .catch(error => {
             clearTimeout(timeoutId);
+            if (myRefreshToken !== refreshToken) return;
             console.warn('Fallo al cargar Gist, intentando caché local:', error);
             try {
                 const cached = JSON.parse(localStorage.getItem(CACHE_STORAGE_KEY) || '[]');
@@ -402,17 +403,22 @@ function loadChannelsFromGist(manualRefresh = false) {
             }
         })
         .finally(() => {
-            currentIndex = 0;
-            renderChannels();
+            if (myRefreshToken === refreshToken) {
+                isLoadingChannels = false;
+                currentIndex = 0;
+                renderChannels();
 
-            if (channels.length > 0) {
-                playChannel(0);
-                const firstItem = document.querySelector('.channel-item');
-                if (firstItem) firstItem.focus({ preventScroll: true });
-            } else {
-                destroyCurrentHls();
-                if (loadText) loadText.innerText = 'No hay canales disponibles en este momento.';
+                if (channels.length > 0) {
+                    playChannel(0);
+                    const firstItem = document.querySelector('.channel-item');
+                    if (firstItem) firstItem.focus({ preventScroll: true });
+                } else {
+                    destroyCurrentHls();
+                    if (loadText) loadText.innerText = 'No hay canales disponibles en este momento.';
+                }
             }
+            const splash = document.getElementById('customSplash');
+            if (splash) splash.classList.add('hidden');
         });
 }
 
@@ -553,10 +559,5 @@ document.addEventListener('keydown', (e) => {
 }, true);
 
 window.onload = () => {
-    loadChannelsFromGist(false).finally(() => {
-        setTimeout(() => {
-            const splash = document.getElementById('customSplash');
-            if (splash) splash.classList.add('hidden');
-        }, 900);
-    });
+    loadChannelsFromGist(false);
 };

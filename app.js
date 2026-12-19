@@ -11,11 +11,16 @@ let hls = null;
 let isFullscreen = false;
 let lastBackPress = 0;
 let channels = [];
+let retryCount = 0;
+let playbackToken = 0;
 
 const video = document.getElementById('videoPlayer');
 const overlay = document.getElementById('loadingOverlay');
 const osd = document.getElementById('zappingOsd');
 const fullscreenBtn = document.getElementById('fullscreenBtn');
+const refreshBtn = document.getElementById('refreshBtn');
+const channelsCountEl = document.getElementById('channelsCount');
+const splashStatusEl = document.getElementById('splashStatus');
 
 const GIST_RAW_URL = 'https://gist.githubusercontent.com/jefazo1983/31a525e12c0a5d85a8f5850bc5951c35/raw/channels.json';
 const CACHE_STORAGE_KEY = 'jefazobox_channels_cache_v1';
@@ -91,8 +96,8 @@ function normalizeChannelsList(data) {
     for (const item of data) {
         if (!item || typeof item !== 'object') continue;
         const url = (item.url || '').trim();
-        if (!url) continue; // Ignora canales vacíos
-        if (seenUrls.has(url)) continue; // Evita duplicados exactos de stream
+        if (!url) continue;
+        if (seenUrls.has(url)) continue;
         seenUrls.add(url);
 
         cleaned.push({
@@ -104,11 +109,18 @@ function normalizeChannelsList(data) {
     return cleaned;
 }
 
+function updateChannelsCount() {
+    if (!channelsCountEl) return;
+    const total = Array.isArray(channels) ? channels.length : 0;
+    channelsCountEl.innerText = `${total} ${total === 1 ? 'canal' : 'canales'}`;
+}
+
 // ==========================================
 // RENDERIZADO DE CANALES
 // ==========================================
 function renderChannels() {
     const listContainer = document.getElementById('channelsList');
+    updateChannelsCount();
     if (!listContainer) return;
     listContainer.innerHTML = '';
 
@@ -139,24 +151,34 @@ function updateActiveChannelUI() {
     const items = document.querySelectorAll('.channel-item');
     items.forEach((item, index) => {
         item.classList.toggle('active', index === currentIndex);
+        if (index === currentIndex) {
+            item.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
     });
+}
+
+function destroyCurrentHls() {
+    if (hls) {
+        try { hls.destroy(); } catch (_) {}
+        hls = null;
+    }
 }
 
 function playChannel(index) {
     if (!Array.isArray(channels) || channels.length === 0) return;
-    if (index < 0) index = channels.length - 1;
-    if (index >= channels.length) index = 0;
-    currentIndex = index;
+    currentIndex = (index + channels.length) % channels.length;
+    retryCount = 0;
+    const token = ++playbackToken;
+
+    const channel = channels[currentIndex];
+    if (!channel || !channel.url) return;
 
     updateActiveChannelUI();
 
     const items = document.querySelectorAll('.channel-item');
     if (items[currentIndex] && document.activeElement && document.activeElement.classList.contains('channel-item')) {
-        items[currentIndex].focus();
+        items[currentIndex].focus({ preventScroll: true });
     }
-
-    const channel = channels[currentIndex];
-    if (!channel || !channel.url) return;
 
     if (overlay) overlay.style.display = 'flex';
     const loadText = document.getElementById('loadingText');
@@ -164,60 +186,73 @@ function playChannel(index) {
 
     showOsd(channel.name);
 
-    const loadTimeout = setTimeout(() => {
-        if (overlay) overlay.style.display = 'none';
-    }, 3500);
-
     if (video) {
         video.muted = false;
         video.volume = 1.0;
     }
 
+    destroyCurrentHls();
+
     if (typeof Hls !== 'undefined' && Hls.isSupported()) {
-        if (hls) {
-            hls.destroy();
-        }
         hls = new Hls({
+            enableWorker: true,
+            lowLatencyMode: false,
+            manifestLoadingTimeOut: 12000,
+            manifestLoadingMaxRetry: 2,
+            fragLoadingTimeOut: 15000,
+            fragLoadingMaxRetry: 2,
             xhrSetup: function (xhr) {
                 xhr.withCredentials = false;
-            },
-            maxBufferLength: 30,
-            maxMaxBufferLength: 60,
+            }
         });
 
+        const currentHls = hls;
         hls.loadSource(channel.url);
         hls.attachMedia(video);
 
         hls.on(Hls.Events.MANIFEST_PARSED, function () {
+            if (token !== playbackToken) return;
             video.play().then(() => {
-                clearTimeout(loadTimeout);
                 if (overlay) overlay.style.display = 'none';
             }).catch(() => {
                 video.muted = true;
                 video.play().catch(() => {});
-                clearTimeout(loadTimeout);
                 if (overlay) overlay.style.display = 'none';
             });
         });
 
-        hls.on(Hls.Events.ERROR, function (event, data) {
-            if (data.fatal) {
-                if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-                    hls.startLoad();
-                } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-                    hls.recoverMediaError();
-                } else {
-                    hls.destroy();
+        hls.on(Hls.Events.ERROR, function (_event, data) {
+            if (token !== playbackToken || !data || !data.fatal) return;
+
+            if (retryCount < 2) {
+                retryCount += 1;
+                if (loadText) {
+                    loadText.innerText = `Reintentando ${channel.name} (${retryCount}/2)...`;
                 }
+                setTimeout(() => {
+                    if (token !== playbackToken || !hls || hls !== currentHls) return;
+                    if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                        currentHls.recoverMediaError();
+                    } else {
+                        currentHls.startLoad();
+                    }
+                }, 1100);
+            } else {
+                if (loadText) {
+                    loadText.innerText = `Sin señal en ${channel.name} (prueba otra opción)`;
+                }
+                setTimeout(() => {
+                    if (token === playbackToken && overlay) {
+                        overlay.style.display = 'none';
+                    }
+                }, 2200);
             }
-            clearTimeout(loadTimeout);
-            if (overlay) overlay.style.display = 'none';
         });
     } else if (video && video.canPlayType('application/vnd.apple.mpegurl')) {
         video.src = channel.url;
         video.addEventListener('loadedmetadata', function () {
+            if (token !== playbackToken) return;
             video.play().catch(() => {});
-            clearTimeout(loadTimeout);
             if (overlay) overlay.style.display = 'none';
         }, { once: true });
     }
@@ -239,6 +274,72 @@ function showOsd(text) {
     osdTimeout = setTimeout(() => {
         osd.style.display = 'none';
     }, 2500);
+}
+
+// ==========================================
+// CARGA DINÁMICA DESDE GIST + CACHÉ LOCAL
+// ==========================================
+function loadChannelsFromGist(manualRefresh = false) {
+    const loadText = document.getElementById('loadingText');
+    if (manualRefresh) {
+        if (overlay) overlay.style.display = 'flex';
+        if (loadText) loadText.innerText = 'Actualizando lista desde Gist...';
+        showOsd('Actualizando canales...');
+    } else if (loadText) {
+        loadText.innerText = 'Cargando lista de canales...';
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    const urlSinCache = `${GIST_RAW_URL}?t=${Date.now()}`;
+
+    return fetch(urlSinCache, { signal: controller.signal, cache: 'no-store' })
+        .then(response => {
+            clearTimeout(timeoutId);
+            if (!response.ok) throw new Error('Error al conectar con el Gist');
+            return response.json();
+        })
+        .then(data => {
+            const validas = normalizeChannelsList(data);
+            if (validas.length === 0) throw new Error('Lista vacía o sin URLs');
+            channels = validas;
+            try {
+                localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(validas));
+            } catch (_) {}
+            if (splashStatusEl) splashStatusEl.innerText = `${channels.length} canales listos`;
+        })
+        .catch(error => {
+            clearTimeout(timeoutId);
+            console.warn('Fallo al cargar Gist, intentando caché local:', error);
+            try {
+                const cached = JSON.parse(localStorage.getItem(CACHE_STORAGE_KEY) || '[]');
+                channels = normalizeChannelsList(cached);
+            } catch (_) {
+                channels = [];
+            }
+            if (splashStatusEl) {
+                splashStatusEl.innerText = channels.length
+                    ? 'Cargando caché local...'
+                    : 'Sin conexión a la lista';
+            }
+        })
+        .finally(() => {
+            currentIndex = 0;
+            renderChannels();
+
+            if (channels.length > 0) {
+                playChannel(0);
+                const firstItem = document.querySelector('.channel-item');
+                if (firstItem) firstItem.focus({ preventScroll: true });
+            } else {
+                destroyCurrentHls();
+                if (loadText) loadText.innerText = 'No hay canales disponibles en este momento.';
+            }
+        });
+}
+
+if (refreshBtn) {
+    refreshBtn.onclick = () => loadChannelsFromGist(true);
 }
 
 // ==========================================
@@ -319,6 +420,12 @@ document.addEventListener('keydown', (e) => {
         return false;
     }
 
+    if ((e.key === 'r' || e.key === 'R') && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        loadChannelsFromGist(true);
+        return;
+    }
+
     if (e.key === 'ArrowRight' && isInSidebar) {
         e.preventDefault();
         if (fullscreenBtn) fullscreenBtn.focus();
@@ -367,55 +474,11 @@ document.addEventListener('keydown', (e) => {
     }
 }, true);
 
-// ==========================================
-// CARGA DINÁMICA DESDE GIST + CACHÉ LOCAL
-// ==========================================
 window.onload = () => {
-    const loadText = document.getElementById('loadingText');
-    if (loadText) loadText.innerText = "Cargando lista de canales...";
-
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 7000);
-    const urlSinCache = `${GIST_RAW_URL}?t=${Date.now()}`;
-
-    fetch(urlSinCache, { signal: controller.signal, cache: 'no-store' })
-        .then(response => {
-            clearTimeout(timeoutId);
-            if (!response.ok) throw new Error('Error al conectar con el Gist');
-            return response.json();
-        })
-        .then(data => {
-            const validas = normalizeChannelsList(data);
-            if (validas.length === 0) throw new Error('Lista vacía o sin URLs');
-            channels = validas;
-            try {
-                localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(validas));
-            } catch (_) {}
-        })
-        .catch(error => {
-            console.warn("Fallo al cargar Gist, intentando caché local:", error);
-            try {
-                const cached = JSON.parse(localStorage.getItem(CACHE_STORAGE_KEY) || '[]');
-                channels = normalizeChannelsList(cached);
-            } catch (_) {
-                channels = [];
-            }
-        })
-        .finally(() => {
-            currentIndex = 0;
-            renderChannels();
-
-            if (channels.length > 0) {
-                playChannel(0);
-                const firstItem = document.querySelector('.channel-item');
-                if (firstItem) firstItem.focus();
-            } else if (loadText) {
-                loadText.innerText = "No hay canales disponibles en este momento.";
-            }
-
-            setTimeout(() => {
-                const splash = document.getElementById('customSplash');
-                if (splash) splash.classList.add('hidden');
-            }, 1000);
-        });
+    loadChannelsFromGist(false).finally(() => {
+        setTimeout(() => {
+            const splash = document.getElementById('customSplash');
+            if (splash) splash.classList.add('hidden');
+        }, 900);
+    });
 };

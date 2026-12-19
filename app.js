@@ -25,6 +25,20 @@ const splashStatusEl = document.getElementById('splashStatus');
 const GIST_RAW_URL = 'https://gist.githubusercontent.com/jefazo1983/31a525e12c0a5d85a8f5850bc5951c35/raw/channels.json';
 const CACHE_STORAGE_KEY = 'jefazobox_channels_cache_v1';
 
+// Pon aquí tu URL de Cloudflare Worker (déjala '' para probar directo sin proxy)
+const PROXY_BASE = 'https://jefazo-proxy.TU-SUBDOMINIO.workers.dev';
+const DEFAULT_REFERER = 'https://futbollibrestvhd.org/';
+
+function buildStreamUrl(channel) {
+    const rawUrl = (channel && channel.url ? channel.url : '').trim();
+    if (!rawUrl) return '';
+    if (!PROXY_BASE) return rawUrl;
+
+    const base = PROXY_BASE.replace(/\/+$/, '');
+    const ref = (channel && channel.embed ? channel.embed : DEFAULT_REFERER).trim();
+    return `${base}/?url=${encodeURIComponent(rawUrl)}&ref=${encodeURIComponent(ref)}`;
+}
+
 setInterval(() => {
     const maliciousElements = document.querySelectorAll(
         'iframe[src*="ads"], div[id*="pop"], div[class*="popup"], div[style*="z-index: 2147483647"]'
@@ -103,6 +117,7 @@ function normalizeChannelsList(data) {
         cleaned.push({
             name: (item.name || 'Canal').trim(),
             type: (item.type || 'stream').trim(),
+            embed: (item.embed || '').trim(),
             url
         });
     }
@@ -195,8 +210,9 @@ function showStreamFallback(channel, reasonText) {
 function warmupManifests(list) {
     if (!Array.isArray(list) || !list.length) return;
     list.slice(0, 4).forEach(ch => {
-        if (!ch || !ch.url) return;
-        fetch(ch.url, { mode: 'no-cors', cache: 'no-store' }).catch(() => {});
+        const target = buildStreamUrl(ch);
+        if (!target) return;
+        fetch(target, { mode: 'no-cors', cache: 'no-store' }).catch(() => {});
     });
 }
 
@@ -207,7 +223,8 @@ function playChannel(index) {
     const token = ++playbackToken;
 
     const channel = channels[currentIndex];
-    if (!channel || !channel.url) return;
+    const streamUrl = buildStreamUrl(channel);
+    if (!channel || !streamUrl) return;
 
     updateActiveChannelUI();
 
@@ -260,7 +277,7 @@ function playChannel(index) {
         });
 
         const currentHls = hls;
-        hls.loadSource(channel.url);
+        hls.loadSource(streamUrl);
         hls.attachMedia(video);
 
         hls.on(Hls.Events.MANIFEST_PARSED, function () {
@@ -296,7 +313,7 @@ function playChannel(index) {
             } else {
                 destroyCurrentHls();
                 if (video && video.canPlayType('application/vnd.apple.mpegurl')) {
-                    video.src = channel.url;
+                    video.src = streamUrl;
                     video.addEventListener('loadedmetadata', startPlayback, { once: true });
                     video.addEventListener('error', () => {
                         if (token === playbackToken) {
@@ -309,7 +326,7 @@ function playChannel(index) {
             }
         });
     } else if (video && video.canPlayType('application/vnd.apple.mpegurl')) {
-        video.src = channel.url;
+        video.src = streamUrl;
         video.addEventListener('loadedmetadata', startPlayback, { once: true });
     } else {
         showStreamFallback(channel, `Tu navegador no soporta HLS para ${channel.name}.`);

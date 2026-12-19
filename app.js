@@ -15,6 +15,7 @@ let retryCount = 0;
 let playbackToken = 0;
 let isLoadingChannels = false;
 let refreshToken = 0;
+let userInteracted = false;
 
 const video = document.getElementById('videoPlayer');
 const overlay = document.getElementById('loadingOverlay');
@@ -31,10 +32,26 @@ const CACHE_STORAGE_KEY = 'jefazobox_channels_cache_v1';
 const PROXY_BASE = 'https://jefazo-proxy.gfflores11.workers.dev';
 const DEFAULT_REFERER = 'https://futbollibrestvhd.org/';
 
-function buildStreamUrl(channel) {
+function hasValidProxyBase() {
+    return Boolean(PROXY_BASE && !PROXY_BASE.includes('TU-SUBDOMINIO'));
+}
+
+function shouldUseProxyFirst(channel) {
+    if (!channel || !hasValidProxyBase()) return false;
+    if (typeof channel.proxy === 'boolean') return channel.proxy;
+    if (typeof channel.mode === 'string') {
+        const mode = channel.mode.trim().toLowerCase();
+        if (mode === 'proxy') return true;
+        if (mode === 'direct') return false;
+    }
+    // Por defecto, enlaces con ?token= (como fttlly.com) van directo primero
+    return !/([?&])token=/i.test(channel.url || '');
+}
+
+function buildStreamUrl(channel, useProxy = false) {
     const rawUrl = (channel && channel.url ? channel.url : '').trim();
     if (!rawUrl) return '';
-    if (!PROXY_BASE || PROXY_BASE.includes('TU-SUBDOMINIO')) return rawUrl;
+    if (!useProxy || !hasValidProxyBase()) return rawUrl;
 
     const base = PROXY_BASE.replace(/\/+$/, '');
     const ref = (channel && channel.embed ? channel.embed : DEFAULT_REFERER).trim();
@@ -112,14 +129,15 @@ function normalizeChannelsList(data) {
     for (const item of data) {
         if (!item || typeof item !== 'object') continue;
         const url = (item.url || '').trim();
-        if (!url) continue;
-        if (seenUrls.has(url)) continue;
+        if (!url || seenUrls.has(url)) continue;
         seenUrls.add(url);
 
         cleaned.push({
             name: (item.name || 'Canal').trim(),
             type: (item.type || 'stream').trim(),
             embed: (item.embed || '').trim(),
+            mode: typeof item.mode === 'string' ? item.mode.trim() : '',
+            proxy: typeof item.proxy === 'boolean' ? item.proxy : undefined,
             url
         });
     }
@@ -158,6 +176,7 @@ function renderChannels() {
         `;
 
         item.onclick = () => {
+            userInteracted = true;
             playChannel(index);
         };
         listContainer.appendChild(item);
@@ -196,7 +215,7 @@ function showStreamFallback(channel, reasonText) {
     loadText.innerHTML = `
         <div>${reasonText}</div>
         <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px;">
-            <button type="button" onclick="playChannel(currentIndex)"
+            <button type="button" onclick="userInteracted = true; playChannel(currentIndex)"
                 style="padding:6px 12px;background:#0f172a;color:#38bdf8;border:1px solid #38bdf8;border-radius:6px;cursor:pointer;">
                 Reintentar
             </button>
@@ -209,15 +228,23 @@ function showStreamFallback(channel, reasonText) {
     if (overlay) overlay.style.display = 'flex';
 }
 
-function playChannel(index) {
+function playChannel(index, forceProxy = null) {
     if (!Array.isArray(channels) || channels.length === 0) return;
     currentIndex = (index + channels.length) % channels.length;
-    retryCount = 0;
-    const token = ++playbackToken;
+
+    const isFallbackRetry = forceProxy !== null;
+    if (!isFallbackRetry) {
+        retryCount = 0;
+        playbackToken += 1;
+    }
+    const token = playbackToken;
 
     const channel = channels[currentIndex];
-    const streamUrl = buildStreamUrl(channel);
-    if (!channel || !streamUrl) return;
+    if (!channel || !channel.url) return;
+
+    const useProxy = forceProxy !== null ? forceProxy : shouldUseProxyFirst(channel);
+    const streamUrl = buildStreamUrl(channel, useProxy);
+    if (!streamUrl) return;
 
     updateActiveChannelUI();
 
@@ -228,9 +255,13 @@ function playChannel(index) {
 
     if (overlay) overlay.style.display = 'flex';
     const loadText = document.getElementById('loadingText');
-    if (loadText) loadText.innerText = `Cargando ${channel.name}...`;
+    if (loadText) {
+        loadText.innerText = useProxy
+            ? `Cargando ${channel.name} (proxy)...`
+            : `Cargando ${channel.name}...`;
+    }
 
-    showOsd(channel.name);
+    if (!isFallbackRetry) showOsd(channel.name);
 
     destroyCurrentHls();
     if (video) {
@@ -241,17 +272,40 @@ function playChannel(index) {
 
     const startPlayback = () => {
         if (!video || token !== playbackToken) return;
-        video.muted = true;
+        video.volume = 1.0;
+        video.muted = !userInteracted;
+
         video.play()
             .then(() => {
                 if (token !== playbackToken) return;
                 if (overlay) overlay.style.display = 'none';
-                video.muted = false;
-                video.volume = 1.0;
+                if (userInteracted) {
+                    video.muted = false;
+                }
             })
             .catch(() => {
-                if (token === playbackToken && overlay) overlay.style.display = 'none';
+                if (token !== playbackToken) return;
+                video.muted = true;
+                video.play().finally(() => {
+                    if (token === playbackToken && overlay) overlay.style.display = 'none';
+                });
             });
+    };
+
+    const tryProxyFallbackIfNeeded = (code) => {
+        const canFallback =
+            !useProxy &&
+            hasValidProxyBase() &&
+            channel.proxy !== false &&
+            code !== 403 &&
+            code !== 401;
+
+        if (canFallback) {
+            retryCount = 0;
+            playChannel(currentIndex, true);
+            return true;
+        }
+        return false;
     };
 
     if (typeof Hls !== 'undefined' && Hls.isSupported()) {
@@ -259,10 +313,10 @@ function playChannel(index) {
             enableWorker: true,
             lowLatencyMode: false,
             manifestLoadingTimeOut: 12000,
-            manifestLoadingMaxRetry: 2,
+            manifestLoadingMaxRetry: 1,
             manifestLoadingRetryDelay: 700,
             fragLoadingTimeOut: 15000,
-            fragLoadingMaxRetry: 2,
+            fragLoadingMaxRetry: 1,
             fragLoadingRetryDelay: 700,
             xhrSetup: function (xhr) {
                 xhr.withCredentials = false;
@@ -278,11 +332,9 @@ function playChannel(index) {
         });
 
         hls.on(Hls.Events.ERROR, function (_event, data) {
-            if (token !== playbackToken || !data) return;
+            if (token !== playbackToken || !data || !data.fatal) return;
             const code = data.response && data.response.code;
-            console.warn('HLS ERROR:', data.type, data.details, code, data.fatal);
-
-            if (!data.fatal) return;
+            console.warn('HLS ERROR:', data.type, data.details, code, useProxy ? 'proxy' : 'direct');
 
             if (code === 403 || code === 401) {
                 destroyCurrentHls();
@@ -290,10 +342,14 @@ function playChannel(index) {
                 return;
             }
 
-            if (retryCount < 2) {
+            if (data.type === Hls.ErrorTypes.NETWORK_ERROR && tryProxyFallbackIfNeeded(code)) {
+                return;
+            }
+
+            if (retryCount < 1) {
                 retryCount += 1;
                 if (loadText) {
-                    loadText.innerText = `Reintentando ${channel.name} (${retryCount}/2)...`;
+                    loadText.innerText = `Reintentando ${channel.name} (1/1)...`;
                 }
                 setTimeout(() => {
                     if (token !== playbackToken || !hls || hls !== currentHls) return;
@@ -302,14 +358,15 @@ function playChannel(index) {
                     } else {
                         currentHls.startLoad(-1);
                     }
-                }, 900 * retryCount);
+                }, 900);
             } else {
                 destroyCurrentHls();
                 if (video && video.canPlayType('application/vnd.apple.mpegurl')) {
                     video.src = streamUrl;
                     video.addEventListener('loadedmetadata', startPlayback, { once: true });
                     video.addEventListener('error', () => {
-                        if (token === playbackToken) {
+                        if (token !== playbackToken) return;
+                        if (!tryProxyFallbackIfNeeded(0)) {
                             showStreamFallback(channel, `No se pudo reproducir ${channel.name} a la primera.`);
                         }
                     }, { once: true });
@@ -321,6 +378,12 @@ function playChannel(index) {
     } else if (video && video.canPlayType('application/vnd.apple.mpegurl')) {
         video.src = streamUrl;
         video.addEventListener('loadedmetadata', startPlayback, { once: true });
+        video.addEventListener('error', () => {
+            if (token !== playbackToken) return;
+            if (!tryProxyFallbackIfNeeded(0)) {
+                showStreamFallback(channel, `Tu navegador no soporta HLS para ${channel.name}.`);
+            }
+        }, { once: true });
     } else {
         showStreamFallback(channel, `Tu navegador no soporta HLS para ${channel.name}.`);
     }
@@ -328,11 +391,12 @@ function playChannel(index) {
 
 ['click', 'keydown'].forEach(evt => {
     document.addEventListener(evt, () => {
-        if (video && video.muted) {
+        userInteracted = true;
+        if (video && video.muted && !video.paused) {
             video.muted = false;
             video.volume = 1.0;
         }
-    }, { once: true });
+    });
 });
 
 let osdTimeout;
@@ -423,7 +487,10 @@ function loadChannelsFromGist(manualRefresh = false) {
 }
 
 if (refreshBtn) {
-    refreshBtn.onclick = () => loadChannelsFromGist(true);
+    refreshBtn.onclick = () => {
+        userInteracted = true;
+        loadChannelsFromGist(true);
+    };
 }
 
 // ==========================================
@@ -431,6 +498,7 @@ if (refreshBtn) {
 // ==========================================
 if (fullscreenBtn) {
     fullscreenBtn.onclick = () => {
+        userInteracted = true;
         toggleFullscreen();
     };
 }
@@ -478,6 +546,7 @@ document.addEventListener('fullscreenchange', () => {
 });
 
 document.addEventListener('keydown', (e) => {
+    userInteracted = true;
     const activeElement = document.activeElement;
     const isInSidebar = activeElement && activeElement.classList.contains('channel-item');
     const isFocusOnRight = activeElement === fullscreenBtn;

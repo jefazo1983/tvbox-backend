@@ -28,7 +28,7 @@ const GIST_RAW_URL = 'https://gist.githubusercontent.com/jefazo1983/31a525e12c0a
 const CACHE_STORAGE_KEY = 'jefazobox_channels_cache_v1';
 
 // Pon aquí tu URL de Cloudflare Worker (déjala '' para probar directo sin proxy)
-const PROXY_BASE = 'https://jefazo-proxy.TU-SUBDOMINIO.workers.dev';
+const PROXY_BASE = 'https://jefazo-proxy.gfflores11.workers.dev';
 const DEFAULT_REFERER = 'https://futbollibrestvhd.org/';
 
 function buildStreamUrl(channel) {

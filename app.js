@@ -164,6 +164,34 @@ function destroyCurrentHls() {
     }
 }
 
+function escapeHtmlAttr(str) {
+    return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+
+function showStreamFallback(channel, reasonText) {
+    const loadText = document.getElementById('loadingText');
+    if (!loadText) return;
+    const safeUrl = escapeHtmlAttr(channel.url);
+    loadText.innerHTML = `
+        <div>${reasonText}</div>
+        <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px;">
+            <button type="button" onclick="playChannel(currentIndex)"
+                style="padding:6px 12px;background:#0f172a;color:#38bdf8;border:1px solid #38bdf8;border-radius:6px;cursor:pointer;">
+                Reintentar
+            </button>
+            <a href="${safeUrl}" target="_blank" rel="noopener noreferrer"
+                style="padding:6px 12px;background:#0284c7;color:#fff;border-radius:6px;text-decoration:none;">
+                Abrir enlace directo
+            </a>
+        </div>
+    `;
+    if (overlay) overlay.style.display = 'flex';
+}
+
 function playChannel(index) {
     if (!Array.isArray(channels) || channels.length === 0) return;
     currentIndex = (index + channels.length) % channels.length;
@@ -187,11 +215,26 @@ function playChannel(index) {
     showOsd(channel.name);
 
     if (video) {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
         video.muted = false;
         video.volume = 1.0;
     }
 
     destroyCurrentHls();
+
+    const tryNativeFallback = () => {
+        if (!video || token !== playbackToken) return;
+        video.src = channel.url;
+        video.play().then(() => {
+            if (token === playbackToken && overlay) overlay.style.display = 'none';
+        }).catch(() => {
+            if (token === playbackToken) {
+                showStreamFallback(channel, `Sin señal o bloqueo CORS/token en ${channel.name}.`);
+            }
+        });
+    };
 
     if (typeof Hls !== 'undefined' && Hls.isSupported()) {
         hls = new Hls({
@@ -199,8 +242,10 @@ function playChannel(index) {
             lowLatencyMode: false,
             manifestLoadingTimeOut: 12000,
             manifestLoadingMaxRetry: 2,
+            manifestLoadingRetryDelay: 900,
             fragLoadingTimeOut: 15000,
             fragLoadingMaxRetry: 2,
+            fragLoadingRetryDelay: 900,
             xhrSetup: function (xhr) {
                 xhr.withCredentials = false;
             }
@@ -216,13 +261,27 @@ function playChannel(index) {
                 if (overlay) overlay.style.display = 'none';
             }).catch(() => {
                 video.muted = true;
-                video.play().catch(() => {});
-                if (overlay) overlay.style.display = 'none';
+                video.play().then(() => {
+                    if (overlay) overlay.style.display = 'none';
+                }).catch(() => {
+                    if (overlay) overlay.style.display = 'none';
+                });
             });
         });
 
         hls.on(Hls.Events.ERROR, function (_event, data) {
-            if (token !== playbackToken || !data || !data.fatal) return;
+            if (token !== playbackToken || !data) return;
+            const code = data.response && data.response.code;
+            console.warn('HLS ERROR:', data.type, data.details, code, data.fatal);
+
+            if (!data.fatal) return;
+
+            // 403 / 401 suelen indicar token caducado o bloqueo de Origin/Referer
+            if (code === 403 || code === 401) {
+                destroyCurrentHls();
+                tryNativeFallback();
+                return;
+            }
 
             if (retryCount < 2) {
                 retryCount += 1;
@@ -234,27 +293,18 @@ function playChannel(index) {
                     if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
                         currentHls.recoverMediaError();
                     } else {
-                        currentHls.startLoad();
+                        currentHls.startLoad(-1);
                     }
-                }, 1100);
+                }, 1200 * retryCount);
             } else {
-                if (loadText) {
-                    loadText.innerText = `Sin señal en ${channel.name} (prueba otra opción)`;
-                }
-                setTimeout(() => {
-                    if (token === playbackToken && overlay) {
-                        overlay.style.display = 'none';
-                    }
-                }, 2200);
+                destroyCurrentHls();
+                tryNativeFallback();
             }
         });
     } else if (video && video.canPlayType('application/vnd.apple.mpegurl')) {
-        video.src = channel.url;
-        video.addEventListener('loadedmetadata', function () {
-            if (token !== playbackToken) return;
-            video.play().catch(() => {});
-            if (overlay) overlay.style.display = 'none';
-        }, { once: true });
+        tryNativeFallback();
+    } else {
+        showStreamFallback(channel, `Tu navegador no soporta HLS para ${channel.name}.`);
     }
 }
 

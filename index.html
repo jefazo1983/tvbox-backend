@@ -4,12 +4,12 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>JefazoBox TV</title>
-    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+    <script src="hls.min.js"></script>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
 
-    <!-- 🌟 SPLASH SCREEN PERSONALIZADO -->
+    <!-- SPLASH SCREEN -->
     <div id="customSplash" class="custom-splash">
         <div class="splash-content">
             <div class="splash-logo-container">
@@ -20,13 +20,13 @@
                 </svg>
             </div>
             <h1>JefazoBox TV</h1>
-            <p>Cargando tu entretenimiento...</p>
+            <p id="splashStatus">Cargando tu entretenimiento...</p>
             <div class="splash-spinner"></div>
         </div>
     </div>
 
     <!-- MENÚ LATERAL DE CANALES -->
-    <div class="sidebar" id="sidebar">
+    <aside class="sidebar" id="sidebar">
         <div class="sidebar-header">
             <div class="header-brand">
                 <svg class="header-svg-logo" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -36,32 +36,34 @@
                 </svg>
                 <span>JefazoBox <span class="badge">PRO</span></span>
             </div>
+            <div class="sidebar-meta">
+                <span id="channelsCount">0 canales</span>
+                <button id="refreshBtn" class="mini-btn" type="button" title="Actualizar lista (R)">↻</button>
+            </div>
         </div>
         <div class="channels-list" id="channelsList"></div>
-    </div>
+    </aside>
 
     <!-- PANTALLA DERECHA: REPRODUCTOR -->
-    <div class="main-content" id="mainContent">
+    <main class="main-content" id="mainContent">
         <div class="video-container" id="videoContainer">
             <div id="loadingOverlay" class="loading-overlay">
                 <div class="spinner"></div>
                 <span id="loadingText">Cargando transmisión...</span>
             </div>
+
             <div id="zappingOsd" class="zapping-osd">Canal 1</div>
-            
-            <!-- BOTÓN FLOTANTE PARA PANTALLA COMPLETA -->
-            <button id="fullscreenBtn" class="fullscreen-btn" title="Pantalla Completa">
+
+            <button id="fullscreenBtn" class="fullscreen-btn" type="button" title="Pantalla Completa">
                 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
                     <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path>
                 </svg>
             </button>
 
-            <!-- SE AÑADIÓ CONTROLS PARA QUE APAREZCAN LAS OPCIONES DE VIDEO -->
             <video id="videoPlayer" controls autoplay playsinline></video>
         </div>
-    </div>
+    </main>
 
-    
     <script src="app.js"></script>
 </body>
 </html>

@@ -1,34 +1,108 @@
 // ==========================================
 // ESCUDO ANTI-ANUNCIOS Y ANTI-POPUPS ULTRA-AGRESIVO
 // ==========================================
-window.open = function(url) { return null; };
+window.open = function() { return null; };
 window.alert = function() {};
 window.confirm = function() { return true; };
 window.prompt = function() { return ""; };
-
-setInterval(() => {
-    const maliciousElements = document.querySelectorAll('iframe[src*="ads"], div[id*="pop"], div[class*="popup"], div[style*="z-index: 2147483647"]');
-    maliciousElements.forEach(el => {
-        if (el !== video && !el.contains(video)) {
-            el.remove();
-        }
-    });
-}, 200);
 
 let currentIndex = 0;
 let hls = null;
 let isFullscreen = false;
 let lastBackPress = 0;
+let channels = [];
 
 const video = document.getElementById('videoPlayer');
 const overlay = document.getElementById('loadingOverlay');
 const osd = document.getElementById('zappingOsd');
 const fullscreenBtn = document.getElementById('fullscreenBtn');
 
-window.addEventListener('popstate', function(event) {
+const GIST_RAW_URL = 'https://gist.githubusercontent.com/jefazo1983/31a525e12c0a5d85a8f5850bc5951c35/raw/channels.json';
+const CACHE_STORAGE_KEY = 'jefazobox_channels_cache_v1';
+
+setInterval(() => {
+    const maliciousElements = document.querySelectorAll(
+        'iframe[src*="ads"], div[id*="pop"], div[class*="popup"], div[style*="z-index: 2147483647"]'
+    );
+    maliciousElements.forEach(el => {
+        if (el !== video && (!video || !el.contains(video))) {
+            el.remove();
+        }
+    });
+}, 200);
+
+window.addEventListener('popstate', function() {
     window.history.pushState(null, document.title, window.location.href);
 }, true);
 window.history.pushState(null, document.title, window.location.href);
+
+// ==========================================
+// LOGOS DINÁMICOS SEGÚN LISTA DEL GIST
+// ==========================================
+function buildChannelLogo(channel) {
+    const rawName = (channel && channel.name ? channel.name : 'TV').trim();
+    const type = (channel && channel.type ? channel.type : '').toLowerCase();
+    const lower = rawName.toLowerCase();
+
+    let bg = '#334155';
+    let badge = 'TV';
+
+    if (type.includes('dsports') || lower.includes('dsports')) {
+        bg = '#0284c7';
+        if (lower.includes('+') || type.includes('plus')) badge = 'DS+';
+        else if (lower.includes('2') || type.includes('2')) badge = 'DS2';
+        else badge = 'DS';
+    } else if (type.includes('espnprem') || lower.includes('espn premium')) {
+        bg = '#7c3aed';
+        badge = 'PREM';
+    } else if (type.includes('espndeportes') || lower.includes('espn deportes')) {
+        bg = '#b91c1c';
+        badge = 'EDEP';
+    } else if (lower.includes('espn')) {
+        bg = lower.includes('argentina') || lower.includes('ar') ? '#991b1b' : '#dc2626';
+        const numMatch = lower.match(/espn\s*(\d+)/);
+        badge = numMatch ? `E${numMatch[1]}` : 'ESPN';
+    } else if (lower.includes('disney') || type.includes('disney')) {
+        bg = '#1e3a8a';
+        badge = 'D+';
+    } else if (lower.includes('tnt') || type.includes('tnt')) {
+        bg = '#059669';
+        badge = 'TNT';
+    } else if (lower.includes('fox') || type.includes('fox')) {
+        bg = '#1d4ed8';
+        badge = 'FOX';
+    } else if (lower.includes('tudn') || type.includes('tudn')) {
+        bg = '#0f766e';
+        badge = 'TUDN';
+    } else {
+        const clean = rawName.split('|')[0].trim().replace(/[^a-zA-Z0-9]/g, '');
+        badge = (clean.slice(0, 4) || 'TV').toUpperCase();
+    }
+
+    const fontSize = badge.length >= 4 ? '5.5' : badge.length === 3 ? '6.5' : '7.5';
+    return `<svg viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="${bg}"/><text x="12" y="15" text-anchor="middle" fill="#fff" font-size="${fontSize}" font-weight="900">${badge}</text></svg>`;
+}
+
+function normalizeChannelsList(data) {
+    if (!Array.isArray(data)) return [];
+    const seenUrls = new Set();
+    const cleaned = [];
+
+    for (const item of data) {
+        if (!item || typeof item !== 'object') continue;
+        const url = (item.url || '').trim();
+        if (!url) continue; // Ignora canales vacíos
+        if (seenUrls.has(url)) continue; // Evita duplicados exactos de stream
+        seenUrls.add(url);
+
+        cleaned.push({
+            name: (item.name || 'Canal').trim(),
+            type: (item.type || 'stream').trim(),
+            url
+        });
+    }
+    return cleaned;
+}
 
 // ==========================================
 // RENDERIZADO DE CANALES
@@ -37,48 +111,23 @@ function renderChannels() {
     const listContainer = document.getElementById('channelsList');
     if (!listContainer) return;
     listContainer.innerHTML = '';
-    
-    if (typeof channels === 'undefined') return;
+
+    if (!Array.isArray(channels) || channels.length === 0) {
+        listContainer.innerHTML = '<div class="channel-item">Sin canales disponibles</div>';
+        return;
+    }
 
     channels.forEach((channel, index) => {
         const item = document.createElement('div');
         item.className = `channel-item ${index === currentIndex ? 'active' : ''}`;
         item.tabIndex = 0;
-        
-        let svgLogo = '';
-        const name = channel.name.toLowerCase();
 
-        if (name.includes('dsports +') || name.includes('dsports+')) {
-            svgLogo = `<svg viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#0284c7"/><text x="3" y="15" fill="#fff" font-size="7" font-weight="900">DS+</text></svg>`;
-        } else if (name.includes('dsports 2')) {
-            svgLogo = `<svg viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#0284c7"/><text x="4" y="15" fill="#fff" font-size="7" font-weight="900">DS2</text></svg>`;
-        } else if (name.includes('dsports')) {
-            svgLogo = `<svg viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#0284c7"/><text x="5" y="15" fill="#fff" font-size="8" font-weight="900">DS</text></svg>`;
-        } else if (name.includes('espn premium')) {
-            svgLogo = `<svg viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#7c3aed"/><text x="2" y="15" fill="#fff" font-size="6" font-weight="900">PREM</text></svg>`;
-        } else if (name.includes('espn deportes')) {
-            svgLogo = `<svg viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#b91c1c"/><text x="2" y="15" fill="#fff" font-size="5.5" font-weight="900">EDEP</text></svg>`;
-        } else if (name.includes('espn 2')) {
-            svgLogo = `<svg viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#dc2626"/><text x="3" y="15" fill="#fff" font-size="7" font-weight="900">E2</text></svg>`;
-        } else if (name.includes('espn 3')) {
-            svgLogo = `<svg viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#dc2626"/><text x="3" y="15" fill="#fff" font-size="7" font-weight="900">E3</text></svg>`;
-        } else if (name.includes('espn')) {
-            svgLogo = `<svg viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#dc2626"/><text x="2" y="15" fill="#fff" font-size="6" font-weight="900">ESPN</text></svg>`;
-        } else if (name.includes('fox deportes')) {
-            svgLogo = `<svg viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#1d4ed8"/><text x="3" y="15" fill="#fff" font-size="6" font-weight="900">FOX</text></svg>`;
-        } else if (name.includes('tudn')) {
-            svgLogo = `<svg viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#0284c7"/><text x="3" y="15" fill="#fff" font-size="6.5" font-weight="900">TUDN</text></svg>`;
-        } else if (name.includes('tnt')) {
-            svgLogo = `<svg viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#059669"/><text x="3" y="15" fill="#fff" font-size="7" font-weight="900">TNT</text></svg>`;
-        } else {
-            svgLogo = `<svg viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#334155"/><text x="6" y="15" fill="#fff" font-size="8" font-weight="900">TV</text></svg>`;
-        }
-
+        const svgLogo = buildChannelLogo(channel);
         item.innerHTML = `
             <div class="channel-svg-logo">${svgLogo}</div>
             <span>${channel.name}</span>
         `;
-        
+
         item.onclick = () => {
             playChannel(index);
         };
@@ -89,28 +138,26 @@ function renderChannels() {
 function updateActiveChannelUI() {
     const items = document.querySelectorAll('.channel-item');
     items.forEach((item, index) => {
-        if (index === currentIndex) {
-            item.classList.add('active');
-        } else {
-            item.classList.remove('active');
-        }
+        item.classList.toggle('active', index === currentIndex);
     });
 }
 
 function playChannel(index) {
-    if (typeof channels === 'undefined') return;
+    if (!Array.isArray(channels) || channels.length === 0) return;
     if (index < 0) index = channels.length - 1;
     if (index >= channels.length) index = 0;
     currentIndex = index;
 
     updateActiveChannelUI();
-    
+
     const items = document.querySelectorAll('.channel-item');
     if (items[currentIndex] && document.activeElement && document.activeElement.classList.contains('channel-item')) {
         items[currentIndex].focus();
     }
 
     const channel = channels[currentIndex];
+    if (!channel || !channel.url) return;
+
     if (overlay) overlay.style.display = 'flex';
     const loadText = document.getElementById('loadingText');
     if (loadText) loadText.innerText = `Cargando ${channel.name}...`;
@@ -121,37 +168,39 @@ function playChannel(index) {
         if (overlay) overlay.style.display = 'none';
     }, 3500);
 
-    video.muted = false;
-    video.volume = 1.0;
+    if (video) {
+        video.muted = false;
+        video.volume = 1.0;
+    }
 
-    if (Hls.isSupported()) {
+    if (typeof Hls !== 'undefined' && Hls.isSupported()) {
         if (hls) {
             hls.destroy();
         }
         hls = new Hls({
-            xhrSetup: function (xhr, url) {
-                xhr.withCredentials = false; 
+            xhrSetup: function (xhr) {
+                xhr.withCredentials = false;
             },
             maxBufferLength: 30,
             maxMaxBufferLength: 60,
         });
-        
+
         hls.loadSource(channel.url);
         hls.attachMedia(video);
-        
-        hls.on(Hls.Events.MANIFEST_PARSED, function() {
+
+        hls.on(Hls.Events.MANIFEST_PARSED, function () {
             video.play().then(() => {
                 clearTimeout(loadTimeout);
                 if (overlay) overlay.style.display = 'none';
             }).catch(() => {
                 video.muted = true;
-                video.play();
+                video.play().catch(() => {});
                 clearTimeout(loadTimeout);
                 if (overlay) overlay.style.display = 'none';
             });
         });
 
-        hls.on(Hls.Events.ERROR, function(event, data) {
+        hls.on(Hls.Events.ERROR, function (event, data) {
             if (data.fatal) {
                 if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
                     hls.startLoad();
@@ -164,18 +213,18 @@ function playChannel(index) {
             clearTimeout(loadTimeout);
             if (overlay) overlay.style.display = 'none';
         });
-    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+    } else if (video && video.canPlayType('application/vnd.apple.mpegurl')) {
         video.src = channel.url;
-        video.addEventListener('loadedmetadata', function() {
+        video.addEventListener('loadedmetadata', function () {
             video.play().catch(() => {});
             clearTimeout(loadTimeout);
             if (overlay) overlay.style.display = 'none';
-        });
+        }, { once: true });
     }
 }
 
 document.addEventListener('click', () => {
-    if (video.muted) {
+    if (video && video.muted) {
         video.muted = false;
         video.volume = 1.0;
     }
@@ -207,27 +256,26 @@ function toggleFullscreen() {
 
     if (isFullscreen) {
         document.body.classList.add('fullscreen-mode');
-        showOsd(channels[currentIndex].name);
+        if (channels[currentIndex]) showOsd(channels[currentIndex].name);
 
-        if (container.requestFullscreen) {
-            container.requestFullscreen();
-        } else if (container.webkitRequestFullscreen) {
+        if (container && container.requestFullscreen) {
+            container.requestFullscreen().catch(() => {});
+        } else if (container && container.webkitRequestFullscreen) {
             container.webkitRequestFullscreen();
-        } else if (video.webkitEnterFullscreen) {
+        } else if (video && video.webkitEnterFullscreen) {
             video.webkitEnterFullscreen();
         }
     } else {
         document.body.classList.remove('fullscreen-mode');
-        
+
         if (document.fullscreenElement || document.webkitFullscreenElement) {
             if (document.exitFullscreen) {
-                document.exitFullscreen();
+                document.exitFullscreen().catch(() => {});
             } else if (document.webkitExitFullscreen) {
                 document.webkitExitFullscreen();
             }
         }
-        
-        // Mantener el foco en la parte derecha (en el botón de pantalla completa) en lugar de botarlo a la izquierda
+
         if (fullscreenBtn) {
             fullscreenBtn.focus();
         }
@@ -255,13 +303,13 @@ document.addEventListener('keydown', (e) => {
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
-        
+
         if (isFullscreen) {
             toggleFullscreen();
         } else {
             const currentTime = new Date().getTime();
             if (currentTime - lastBackPress < 1000) {
-                try { window.history.go(-1); } catch(err) {}
+                try { window.history.go(-1); } catch (err) {}
                 window.close();
             } else {
                 lastBackPress = currentTime;
@@ -271,14 +319,12 @@ document.addEventListener('keydown', (e) => {
         return false;
     }
 
-    // Flecha derecha desde la barra lateral: mueve el foco al botón de pantalla completa de la derecha
     if (e.key === 'ArrowRight' && isInSidebar) {
         e.preventDefault();
         if (fullscreenBtn) fullscreenBtn.focus();
         return;
     }
 
-    // Flecha izquierda desde el botón de la derecha: regresa el foco a la lista de canales
     if (e.key === 'ArrowLeft' && isFocusOnRight && !isFullscreen) {
         e.preventDefault();
         const currentItem = document.querySelectorAll('.channel-item')[currentIndex];
@@ -296,13 +342,14 @@ document.addEventListener('keydown', (e) => {
         return;
     }
 
+    if (!channels.length) return;
+
     if (e.key === 'ArrowUp') {
         e.preventDefault();
         if (isFullscreen) {
             playChannel(currentIndex - 1);
         } else if (isInSidebar) {
-            currentIndex = currentIndex - 1;
-            if (currentIndex < 0) currentIndex = channels.length - 1;
+            currentIndex = (currentIndex - 1 + channels.length) % channels.length;
             updateActiveChannelUI();
             const items = document.querySelectorAll('.channel-item');
             if (items[currentIndex]) items[currentIndex].focus();
@@ -312,8 +359,7 @@ document.addEventListener('keydown', (e) => {
         if (isFullscreen) {
             playChannel(currentIndex + 1);
         } else if (isInSidebar) {
-            currentIndex = currentIndex + 1;
-            if (currentIndex >= channels.length) currentIndex = 0;
+            currentIndex = (currentIndex + 1) % channels.length;
             updateActiveChannelUI();
             const items = document.querySelectorAll('.channel-item');
             if (items[currentIndex]) items[currentIndex].focus();
@@ -321,61 +367,55 @@ document.addEventListener('keydown', (e) => {
     }
 }, true);
 
-let channels = [];
-const GIST_RAW_URL = 'https://gist.githubusercontent.com/jefazo1983/31a525e12c0a5d85a8f5850bc5951c35/raw/channels.json';
-
-// Lista de respaldo por si el Gist tarda o falla la red en la APK
-const channelsFallback = [
-    { "name": "DSports", "type": "dsports", "url": "" },
-    { "name": "DSports 2", "type": "dsports2", "url": "" },
-    { "name": "DSports +", "type": "dsportsplus", "url": "" },
-    { "name": "ESPN", "type": "espn", "url": "" },
-    { "name": "ESPN 2", "type": "espn2", "url": "" },
-    { "name": "ESPN 3", "type": "espn3", "url": "" },
-    { "name": "ESPN Premium", "type": "espnprem", "url": "" },
-    { "name": "TNT Sports", "type": "tnt", "url": "" }
-];
-
+// ==========================================
+// CARGA DINÁMICA DESDE GIST + CACHÉ LOCAL
+// ==========================================
 window.onload = () => {
     const loadText = document.getElementById('loadingText');
     if (loadText) loadText.innerText = "Cargando lista de canales...";
 
-    // Creamos un controlador de tiempo límite (timeout) de 7 segundos para el fetch
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 7000);
+    const urlSinCache = `${GIST_RAW_URL}?t=${Date.now()}`;
 
-    fetch(GIST_RAW_URL, { signal: controller.signal, cache: 'no-store' })
+    fetch(urlSinCache, { signal: controller.signal, cache: 'no-store' })
         .then(response => {
             clearTimeout(timeoutId);
             if (!response.ok) throw new Error('Error al conectar con el Gist');
             return response.json();
         })
         .then(data => {
-            if (Array.isArray(data) && data.length > 0) {
-                channels = data;
-            } else {
-                throw new Error('Formato de datos inválido');
-            }
+            const validas = normalizeChannelsList(data);
+            if (validas.length === 0) throw new Error('Lista vacía o sin URLs');
+            channels = validas;
+            try {
+                localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(validas));
+            } catch (_) {}
         })
         .catch(error => {
-            console.warn("Usando canales de respaldo debido a:", error);
-            channels = channelsFallback; // Evita que se quede colgado
+            console.warn("Fallo al cargar Gist, intentando caché local:", error);
+            try {
+                const cached = JSON.parse(localStorage.getItem(CACHE_STORAGE_KEY) || '[]');
+                channels = normalizeChannelsList(cached);
+            } catch (_) {
+                channels = [];
+            }
         })
         .finally(() => {
-            // Renderizamos e iniciamos la interfaz pase lo que pase
+            currentIndex = 0;
+            renderChannels();
+
             if (channels.length > 0) {
-                renderChannels();
                 playChannel(0);
                 const firstItem = document.querySelector('.channel-item');
                 if (firstItem) firstItem.focus();
+            } else if (loadText) {
+                loadText.innerText = "No hay canales disponibles en este momento.";
             }
 
-            // Ocultamos el Splash Screen obligatoriamente después de cargar
             setTimeout(() => {
                 const splash = document.getElementById('customSplash');
-                if (splash) {
-                    splash.classList.add('hidden');
-                }
+                if (splash) splash.classList.add('hidden');
             }, 1000);
         });
 };

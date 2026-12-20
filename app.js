@@ -16,6 +16,7 @@ let playbackToken = 0;
 let isLoadingChannels = false;
 let refreshToken = 0;
 let userInteracted = false;
+let needsUnmute = false;
 
 const video = document.getElementById('videoPlayer');
 const overlay = document.getElementById('loadingOverlay');
@@ -73,6 +74,77 @@ window.addEventListener('popstate', function() {
     window.history.pushState(null, document.title, window.location.href);
 }, true);
 window.history.pushState(null, document.title, window.location.href);
+
+// ==========================================
+// BOTÓN FLOTANTE PARA ACTIVAR AUDIO SI QUEDA MUTE
+// ==========================================
+function ensureUnmuteButton() {
+    const container = document.getElementById('videoContainer') || (video ? video.parentElement : null);
+    if (!container) return null;
+
+    let btn = document.getElementById('unmuteBtn');
+    if (!btn) {
+        btn = document.createElement('button');
+        btn.id = 'unmuteBtn';
+        btn.type = 'button';
+        btn.innerText = '🔇 Activar sonido';
+        btn.style.cssText = [
+            'position:absolute',
+            'bottom:16px',
+            'right:16px',
+            'z-index:30',
+            'display:none',
+            'align-items:center',
+            'gap:6px',
+            'padding:8px 14px',
+            'background:rgba(15,23,42,0.92)',
+            'color:#f8fafc',
+            'border:1px solid #38bdf8',
+            'border-radius:8px',
+            'font-size:14px',
+            'font-weight:700',
+            'cursor:pointer'
+        ].join(';');
+
+        btn.onclick = (e) => {
+            e.stopPropagation();
+            userInteracted = true;
+            needsUnmute = false;
+            if (video) {
+                video.muted = false;
+                video.volume = 1.0;
+                video.play().catch(() => {});
+            }
+            updateUnmuteUi();
+        };
+
+        container.appendChild(btn);
+    }
+    return btn;
+}
+
+function updateUnmuteUi() {
+    const btn = ensureUnmuteButton();
+    if (!btn || !video) return;
+    const isMuted = Boolean(video.muted || needsUnmute);
+    btn.style.display = isMuted ? 'inline-flex' : 'none';
+}
+
+function unlockAudioNow() {
+    userInteracted = true;
+    if (!video) return;
+    if (video.muted || needsUnmute) {
+        video.muted = false;
+        video.volume = 1.0;
+        needsUnmute = false;
+        video.play().catch(() => {
+            // Si el navegador sigue bloqueando el audio, dejamos el botón visible
+            needsUnmute = true;
+        }).finally(() => {
+            updateUnmuteUi();
+        });
+    }
+}
 
 // ==========================================
 // LOGOS DINÁMICOS SEGÚN LISTA DEL GIST
@@ -211,7 +283,7 @@ function escapeHtmlAttr(str) {
 function showStreamFallback(channel, reasonText) {
     const loadText = document.getElementById('loadingText');
     if (!loadText) return;
-    const safeUrl = escapeHtmlAttr(channel.url);
+    const safeUrl = escapeHtmlAttr(channel.embed || channel.url);
     loadText.innerHTML = `
         <div>${reasonText}</div>
         <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px;">
@@ -281,13 +353,19 @@ function playChannel(index, forceProxy = null) {
                 if (overlay) overlay.style.display = 'none';
                 if (userInteracted) {
                     video.muted = false;
+                    needsUnmute = false;
+                } else {
+                    needsUnmute = Boolean(video.muted);
                 }
+                updateUnmuteUi();
             })
             .catch(() => {
                 if (token !== playbackToken) return;
                 video.muted = true;
+                needsUnmute = true;
                 video.play().finally(() => {
                     if (token === playbackToken && overlay) overlay.style.display = 'none';
+                    updateUnmuteUi();
                 });
             });
     };
@@ -389,15 +467,16 @@ function playChannel(index, forceProxy = null) {
     }
 }
 
-['click', 'keydown'].forEach(evt => {
+['click', 'keydown', 'pointerdown'].forEach(evt => {
     document.addEventListener(evt, () => {
-        userInteracted = true;
-        if (video && video.muted && !video.paused) {
-            video.muted = false;
-            video.volume = 1.0;
-        }
+        unlockAudioNow();
     });
 });
+
+if (video) {
+    video.addEventListener('volumechange', updateUnmuteUi);
+    video.addEventListener('playing', updateUnmuteUi);
+}
 
 let osdTimeout;
 function showOsd(text) {
@@ -546,7 +625,7 @@ document.addEventListener('fullscreenchange', () => {
 });
 
 document.addEventListener('keydown', (e) => {
-    userInteracted = true;
+    unlockAudioNow();
     const activeElement = document.activeElement;
     const isInSidebar = activeElement && activeElement.classList.contains('channel-item');
     const isFocusOnRight = activeElement === fullscreenBtn;
@@ -628,5 +707,6 @@ document.addEventListener('keydown', (e) => {
 }, true);
 
 window.onload = () => {
+    ensureUnmuteButton();
     loadChannelsFromGist(false);
 };

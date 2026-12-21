@@ -138,7 +138,6 @@ function unlockAudioNow() {
         video.volume = 1.0;
         needsUnmute = false;
         video.play().catch(() => {
-            // Si el navegador sigue bloqueando el audio, dejamos el botón visible
             needsUnmute = true;
         }).finally(() => {
             updateUnmuteUi();
@@ -193,10 +192,21 @@ function buildChannelLogo(channel) {
     return `<svg viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="${bg}"/><text x="12" y="15" text-anchor="middle" fill="#fff" font-size="${fontSize}" font-weight="900">${badge}</text></svg>`;
 }
 
+function inferChannelCategory(item) {
+    const rawCat = typeof item?.category === 'string' ? item.category.trim().toLowerCase() : '';
+    if (rawCat === 'fixed' || rawCat === 'fijo' || rawCat === 'fijos') return 'fixed';
+    if (rawCat === 'event' || rawCat === 'evento' || rawCat === 'eventos') return 'event';
+
+    const name = String(item?.name || '').toLowerCase();
+    if (/\bvs\.?\b/.test(name) || name.includes('partido')) return 'event';
+    return 'fixed';
+}
+
 function normalizeChannelsList(data) {
     if (!Array.isArray(data)) return [];
     const seenUrls = new Set();
-    const cleaned = [];
+    const fixedChannels = [];
+    const eventChannels = [];
 
     for (const item of data) {
         if (!item || typeof item !== 'object') continue;
@@ -204,27 +214,61 @@ function normalizeChannelsList(data) {
         if (!url || seenUrls.has(url)) continue;
         seenUrls.add(url);
 
-        cleaned.push({
+        const category = inferChannelCategory(item);
+        const entry = {
             name: (item.name || 'Canal').trim(),
             type: (item.type || 'stream').trim(),
+            category,
             embed: (item.embed || '').trim(),
             mode: typeof item.mode === 'string' ? item.mode.trim() : '',
             proxy: typeof item.proxy === 'boolean' ? item.proxy : undefined,
             url
-        });
+        };
+
+        if (category === 'event') {
+            eventChannels.push(entry);
+        } else {
+            fixedChannels.push(entry);
+        }
     }
-    return cleaned;
+
+    // Siempre primero canales fijos y luego canales de evento
+    return [...fixedChannels, ...eventChannels];
 }
 
 function updateChannelsCount() {
     if (!channelsCountEl) return;
     const total = Array.isArray(channels) ? channels.length : 0;
-    channelsCountEl.innerText = `${total} ${total === 1 ? 'canal' : 'canales'}`;
+    const eventsCount = channels.filter(c => c.category === 'event').length;
+    if (eventsCount > 0) {
+        channelsCountEl.innerText = `${total} canales (${eventsCount} eventos)`;
+    } else {
+        channelsCountEl.innerText = `${total} ${total === 1 ? 'canal' : 'canales'}`;
+    }
 }
 
 // ==========================================
-// RENDERIZADO DE CANALES
+// RENDERIZADO DE CANALES (FIJOS PRIMERO, EVENTOS DESPUÉS)
 // ==========================================
+function createSectionHeader(label) {
+    const header = document.createElement('div');
+    header.className = 'channels-section-header';
+    header.innerText = label;
+    header.style.cssText = [
+        'padding:8px 12px',
+        'margin-top:6px',
+        'font-size:11px',
+        'font-weight:800',
+        'letter-spacing:0.06em',
+        'text-transform:uppercase',
+        'color:#94a3b8',
+        'border-top:1px solid rgba(148,163,184,0.18)',
+        'pointer-events:none',
+        'user-select:none'
+    ].join(';');
+    return header;
+}
+
 function renderChannels() {
     const listContainer = document.getElementById('channelsList');
     updateChannelsCount();
@@ -236,9 +280,20 @@ function renderChannels() {
         return;
     }
 
+    const fixedEntries = [];
+    const eventEntries = [];
     channels.forEach((channel, index) => {
+        if (channel.category === 'event') {
+            eventEntries.push({ channel, index });
+        } else {
+            fixedEntries.push({ channel, index });
+        }
+    });
+
+    const appendChannelItem = ({ channel, index }) => {
         const item = document.createElement('div');
         item.className = `channel-item ${index === currentIndex ? 'active' : ''}`;
+        item.dataset.index = String(index);
         item.tabIndex = 0;
 
         const svgLogo = buildChannelLogo(channel);
@@ -252,14 +307,32 @@ function renderChannels() {
             playChannel(index);
         };
         listContainer.appendChild(item);
-    });
+    };
+
+    if (fixedEntries.length > 0) {
+        if (eventEntries.length > 0) {
+            listContainer.appendChild(createSectionHeader('Canales fijos'));
+        }
+        fixedEntries.forEach(appendChannelItem);
+    }
+
+    if (eventEntries.length > 0) {
+        listContainer.appendChild(createSectionHeader('Eventos'));
+        eventEntries.forEach(appendChannelItem);
+    }
+}
+
+function getChannelItemByIndex(index) {
+    return document.querySelector(`.channel-item[data-index="${index}"]`);
 }
 
 function updateActiveChannelUI() {
     const items = document.querySelectorAll('.channel-item');
-    items.forEach((item, index) => {
-        item.classList.toggle('active', index === currentIndex);
-        if (index === currentIndex) {
+    items.forEach(item => {
+        const idx = Number(item.dataset.index);
+        const isActive = idx === currentIndex;
+        item.classList.toggle('active', isActive);
+        if (isActive) {
             item.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
         }
     });
@@ -320,9 +393,9 @@ function playChannel(index, forceProxy = null) {
 
     updateActiveChannelUI();
 
-    const items = document.querySelectorAll('.channel-item');
-    if (items[currentIndex] && document.activeElement && document.activeElement.classList.contains('channel-item')) {
-        items[currentIndex].focus({ preventScroll: true });
+    const activeItem = getChannelItemByIndex(currentIndex);
+    if (activeItem && document.activeElement && document.activeElement.classList.contains('channel-item')) {
+        activeItem.focus({ preventScroll: true });
     }
 
     if (overlay) overlay.style.display = 'flex';
@@ -553,7 +626,7 @@ function loadChannelsFromGist(manualRefresh = false) {
 
                 if (channels.length > 0) {
                     playChannel(0);
-                    const firstItem = document.querySelector('.channel-item');
+                    const firstItem = getChannelItemByIndex(0);
                     if (firstItem) firstItem.focus({ preventScroll: true });
                 } else {
                     destroyCurrentHls();
@@ -666,7 +739,7 @@ document.addEventListener('keydown', (e) => {
 
     if (e.key === 'ArrowLeft' && isFocusOnRight && !isFullscreen) {
         e.preventDefault();
-        const currentItem = document.querySelectorAll('.channel-item')[currentIndex];
+        const currentItem = getChannelItemByIndex(currentIndex);
         if (currentItem) currentItem.focus();
         return;
     }
@@ -690,8 +763,8 @@ document.addEventListener('keydown', (e) => {
         } else if (isInSidebar) {
             currentIndex = (currentIndex - 1 + channels.length) % channels.length;
             updateActiveChannelUI();
-            const items = document.querySelectorAll('.channel-item');
-            if (items[currentIndex]) items[currentIndex].focus();
+            const item = getChannelItemByIndex(currentIndex);
+            if (item) item.focus();
         }
     } else if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -700,8 +773,8 @@ document.addEventListener('keydown', (e) => {
         } else if (isInSidebar) {
             currentIndex = (currentIndex + 1) % channels.length;
             updateActiveChannelUI();
-            const items = document.querySelectorAll('.channel-item');
-            if (items[currentIndex]) items[currentIndex].focus();
+            const item = getChannelItemByIndex(currentIndex);
+            if (item) item.focus();
         }
     }
 }, true);

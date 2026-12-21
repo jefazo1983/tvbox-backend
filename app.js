@@ -45,7 +45,6 @@ function shouldUseProxyFirst(channel) {
         if (mode === 'proxy') return true;
         if (mode === 'direct') return false;
     }
-    // Por defecto, enlaces con ?token= (como fttlly.com) van directo primero
     return !/([?&])token=/i.test(channel.url || '');
 }
 
@@ -232,7 +231,6 @@ function normalizeChannelsList(data) {
         }
     }
 
-    // Siempre primero canales fijos y luego canales de evento
     return [...fixedChannels, ...eventChannels];
 }
 
@@ -340,6 +338,8 @@ function updateActiveChannelUI() {
 
 function destroyCurrentHls() {
     if (hls) {
+        try { hls.stopLoad(); } catch (_) {}
+        try { hls.detachMedia(); } catch (_) {}
         try { hls.destroy(); } catch (_) {}
         hls = null;
     }
@@ -359,6 +359,7 @@ function showStreamFallback(channel, reasonText) {
     const safeUrl = escapeHtmlAttr(channel.embed || channel.url);
     loadText.innerHTML = `
         <div>${reasonText}</div>
+        <div style="font-size:12px;color:#94a3b8;margin-top:4px;">Si el token caducó, usa el enlace directo o actualiza la lista.</div>
         <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px;">
             <button type="button" onclick="userInteracted = true; playChannel(currentIndex)"
                 style="padding:6px 12px;background:#0f172a;color:#38bdf8;border:1px solid #38bdf8;border-radius:6px;cursor:pointer;">
@@ -479,16 +480,16 @@ function playChannel(index, forceProxy = null) {
         hls.attachMedia(video);
 
         hls.on(Hls.Events.MANIFEST_PARSED, function () {
-            if (token === playbackToken) startPlayback();
+            if (token === playbackToken && hls === currentHls) startPlayback();
         });
 
         hls.on(Hls.Events.ERROR, function (_event, data) {
-            if (token !== playbackToken || !data || !data.fatal) return;
+            if (token !== playbackToken || hls !== currentHls || !data || !data.fatal) return;
             const code = data.response && data.response.code;
             console.warn('HLS ERROR:', data.type, data.details, code, useProxy ? 'proxy' : 'direct');
 
             if (code === 403 || code === 401) {
-                destroyCurrentHls();
+                if (hls === currentHls) destroyCurrentHls();
                 showStreamFallback(channel, `El CDN rechazó el token/origen en ${channel.name} (${code}).`);
                 return;
             }
@@ -503,7 +504,7 @@ function playChannel(index, forceProxy = null) {
                     loadText.innerText = `Reintentando ${channel.name} (1/1)...`;
                 }
                 setTimeout(() => {
-                    if (token !== playbackToken || !hls || hls !== currentHls) return;
+                    if (token !== playbackToken || hls !== currentHls) return;
                     if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
                         currentHls.recoverMediaError();
                     } else {
@@ -511,10 +512,12 @@ function playChannel(index, forceProxy = null) {
                     }
                 }, 900);
             } else {
-                destroyCurrentHls();
+                if (hls === currentHls) destroyCurrentHls();
                 if (video && video.canPlayType('application/vnd.apple.mpegurl')) {
                     video.src = streamUrl;
-                    video.addEventListener('loadedmetadata', startPlayback, { once: true });
+                    video.addEventListener('loadedmetadata', () => {
+                        if (token === playbackToken) startPlayback();
+                    }, { once: true });
                     video.addEventListener('error', () => {
                         if (token !== playbackToken) return;
                         if (!tryProxyFallbackIfNeeded(0)) {
@@ -528,7 +531,9 @@ function playChannel(index, forceProxy = null) {
         });
     } else if (video && video.canPlayType('application/vnd.apple.mpegurl')) {
         video.src = streamUrl;
-        video.addEventListener('loadedmetadata', startPlayback, { once: true });
+        video.addEventListener('loadedmetadata', () => {
+            if (token === playbackToken) startPlayback();
+        }, { once: true });
         video.addEventListener('error', () => {
             if (token !== playbackToken) return;
             if (!tryProxyFallbackIfNeeded(0)) {
@@ -779,6 +784,10 @@ document.addEventListener('keydown', (e) => {
     }
 }, true);
 
+window.onload = () => {
+    ensureUnmuteButton();
+    loadChannelsFromGist(false);
+};
 window.onload = () => {
     ensureUnmuteButton();
     loadChannelsFromGist(false);
